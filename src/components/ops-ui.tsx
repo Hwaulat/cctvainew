@@ -1,28 +1,35 @@
 import type { ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
-import { Link } from "@tanstack/react-router";
+import { Link, useLocation } from "@tanstack/react-router";
 
+import { getActiveFeatureMeta } from "@/components/app-shell";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { type CameraRecord } from "@/lib/cctv-data";
 
 export function PageHeader({
-  eyebrow,
   title,
-  description,
+  icon,
   action,
 }: {
-  eyebrow: string;
-  title: string;
-  description: string;
+  eyebrow?: string;
+  title?: string;
+  description?: string;
+  icon?: LucideIcon;
   action?: ReactNode;
 }) {
+  const { pathname } = useLocation();
+  const activeMeta = getActiveFeatureMeta(pathname);
+  const Icon = icon ?? activeMeta?.icon;
+  const displayTitle = activeMeta?.label ?? title ?? "";
+
   return (
     <div className="page-header">
       <div className="min-w-0">
-        <p className="page-eyebrow">{eyebrow}</p>
-        <h1 className="page-title">{title}</h1>
-        <p className="page-description">{description}</p>
+        <h1 className="page-title">
+          {Icon ? <Icon className="h-5 w-5 shrink-0 text-gray-800 dark:text-slate-100" aria-hidden="true" /> : null}
+          <span>{displayTitle}</span>
+        </h1>
       </div>
       {action ? <div className="page-header__action">{action}</div> : null}
     </div>
@@ -85,9 +92,11 @@ const sceneClass: Record<CameraRecord["scene"], string> = {
 export function CameraFeedCard({
   camera,
   overlay = false,
+  footer,
 }: {
   camera: CameraRecord;
   overlay?: boolean;
+  footer?: ReactNode;
 }) {
   const statusTone = camera.status === "online" ? "online" : camera.status === "degraded" ? "warning" : "critical";
   const statusLabel = camera.status === "online" ? "Terhubung" : camera.status === "degraded" ? "Gangguan" : "Offline";
@@ -120,6 +129,7 @@ export function CameraFeedCard({
         <div className="camera-model-list">
           {camera.models.length ? camera.models.map((model) => <Badge key={model} variant="secondary" className="font-medium">{model}</Badge>) : <span className="text-xs text-muted-foreground">Belum ada model</span>}
         </div>
+        {footer ? <div className="pt-2 border-t border-border flex flex-wrap items-center justify-between gap-1.5">{footer}</div> : null}
       </div>
     </Card>
   );
@@ -145,11 +155,11 @@ export function SectionHeading({
   );
 }
 
-export function DemoNote({ children = "Data dan status perangkat pada halaman ini merupakan simulasi." }: { children?: ReactNode }) {
+export function DemoNote({ children = "Device data and statuses on this page are simulated." }: { children?: ReactNode }) {
   return <p className="demo-note"><span className="demo-note__mark" aria-hidden="true">i</span>{children}</p>;
 }
 
 export function ReviewBadge({ status }: { status: string }) {
-  const tone = status === "Terkonfirmasi" || status === "Selesai" ? "online" : status === "Baru" ? "critical" : status === "Salah deteksi" ? "neutral" : "warning";
+  const tone = status === "Confirmed" || status === "Resolved" ? "online" : status === "New" ? "critical" : status === "False Positive" ? "neutral" : "warning";
   return <StatusPill tone={tone}>{status}</StatusPill>;
 }

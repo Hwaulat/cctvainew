@@ -1,46 +1,281 @@
-import { useState } from "react";
-import { ArrowDown, ArrowUp, Download, FileSpreadsheet, ShieldAlert } from "lucide-react";
+import { useMemo, useState } from "react";
+import { format, parseISO } from "date-fns";
+import { Download } from "lucide-react";
+import type { DateRange } from "react-day-picker";
 
 import { useAppState } from "@/components/app-state";
 import { AppShell } from "@/components/app-shell";
-import { DemoNote, MetricCard, PageHeader, SectionHeading, StatusPill } from "@/components/ops-ui";
+import { PageHeader, ReviewBadge, StatusPill } from "@/components/ops-ui";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+import { DateRangePicker } from "@/components/ui/date-range-picker";
+import { SearchInput } from "@/components/ui/search-input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { TableCard, useTablePagination, useTableSort } from "@/components/ui/table-shell";
+import { type EventRecord, type ReviewStatus } from "@/lib/cctv-data";
 
-const reportBars = [34, 52, 45, 70, 61, 86, 73, 92, 63, 76, 52, 68];
+const reviewOptions: ReviewStatus[] = ["New", "In Review", "Confirmed", "False Positive", "Resolved"];
 
-function downloadReport() {
-  const rows = [
-    ["Jenis metrik", "Nilai", "Keterangan"],
-    ["Kejadian live", "24", "Hari ini · Pabrik Cikarang"],
-    ["Kamera terhubung", "15/16", "1 kamera memerlukan pemeriksaan"],
-    ["Job analisis selesai", "12", "Data contoh"],
-    ["Model aktif", "7", "Data contoh"],
-  ];
-  const csv = rows.map((row) => row.map((field) => `"${field.replaceAll('"', '""')}"`).join(",")).join("\n");
-  const objectUrl = URL.createObjectURL(new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8" }));
+function formatEventDateTime(event: EventRecord) {
+  const isoDate = event.date ?? "2026-12-03";
+  const formattedDate = format(parseISO(isoDate), "dd MMMM yyyy");
+  return `${formattedDate}, ${event.time}`;
+}
+
+function escapeHtml(value: string) {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function exportReportExcel(rows: EventRecord[]) {
+  const header = ["ID", "Time", "Event", "Camera Code", "Camera", "Area", "AI Model", "Confidence (%)", "Priority", "Review Status"];
+  const headerRow = `<tr>${header.map((h) => `<th>${escapeHtml(h)}</th>`).join("")}</tr>`;
+  const bodyRows = rows
+    .map((event) => {
+      const cells = [
+        event.id,
+        formatEventDateTime(event),
+        event.event,
+        event.cameraId,
+        event.camera,
+        event.area,
+        event.model,
+        String(event.confidence),
+        event.severity,
+        event.reviewStatus,
+      ];
+      return `<tr>${cells.map((cell) => `<td>${escapeHtml(cell)}</td>`).join("")}</tr>`;
+    })
+    .join("");
+
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8" /></head><body><table border="1"><thead>${headerRow}</thead><tbody>${bodyRows}</tbody></table></body></html>`;
+  const objectUrl = URL.createObjectURL(new Blob([`\uFEFF${html}`], { type: "application/vnd.ms-excel;charset=utf-8" }));
   const anchor = document.createElement("a");
   anchor.href = objectUrl;
-  anchor.download = "ringkasan-cctv-ai-monitor.csv";
+  anchor.download = "cctv-ai-events-report.xls";
   anchor.click();
   URL.revokeObjectURL(objectUrl);
 }
 
 export function ReportsPage() {
-  const { events, cameras, jobs } = useAppState();
-  const [period, setPeriod] = useState("hari-ini");
+  const { areas, events, recordAudit } = useAppState();
+  const [dateRange, setDateRange] = useState<DateRange | undefined>(undefined);
+  const [search, setSearch] = useState("");
+  const [areaFilter, setAreaFilter] = useState("All areas");
+  const [severityFilter, setSeverityFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
   const [notice, setNotice] = useState("");
+
+  const filteredEvents = useMemo(() => {
+    const q = search.toLowerCase();
+    const fromIso = dateRange?.from ? format(dateRange.from, "yyyy-MM-dd") : null;
+    const toIso = dateRange?.to ? format(dateRange.to, "yyyy-MM-dd") : fromIso;
+
+    return events.filter((event) => {
+      const eventDate = event.date ?? "2026-12-03";
+      const inRange = !fromIso || !toIso || (eventDate >= fromIso && eventDate <= toIso);
+      const matchArea = areaFilter === "All areas" || event.area === areaFilter;
+      const matchSeverity = severityFilter === "all" || event.severity === severityFilter;
+      const matchStatus = statusFilter === "all" || event.reviewStatus === statusFilter;
+      const matchSearch =
+        !q ||
+        `${event.id} ${event.event} ${event.cameraId} ${event.camera} ${event.area} ${event.model} ${formatEventDateTime(event)}`
+          .toLowerCase()
+          .includes(q);
+      return inRange && matchArea && matchSeverity && matchStatus && matchSearch;
+    });
+  }, [areaFilter, dateRange, events, search, severityFilter, statusFilter]);
+
+  const reportSort = useTableSort(
+    filteredEvents,
+    "time",
+    {
+      time: (e) => `${e.date ?? "2026-12-03"} ${e.time}`,
+      event: (e) => e.event,
+      camera: (e) => `${e.cameraId} ${e.camera}`,
+      area: (e) => e.area,
+      model: (e) => e.model,
+      confidence: (e) => e.confidence,
+      severity: (e) => e.severity,
+      reviewStatus: (e) => e.reviewStatus,
+    },
+    "desc",
+  );
+
+  const pagination = useTablePagination(reportSort.sortedItems, 10);
+  const hasDateRange = Boolean(dateRange?.from);
+
+  const handleDownload = () => {
+    if (!hasDateRange) return;
+    exportReportExcel(filteredEvents);
+    recordAudit("Downloaded events report", `${filteredEvents.length} rows to Excel`, "Reports");
+    setNotice(`${filteredEvents.length} event records exported to cctv-ai-events-report.xls.`);
+  };
+
   return (
     <AppShell>
-      <PageHeader eyebrow="INSIGHT · OPERATIONAL REPORTS" title="Laporan & analitik" description="Ringkasan aktivitas operasional, ketersediaan kamera, dan hasil tinjauan." action={<Button onClick={downloadReport}><Download aria-hidden="true" />Ekspor CSV</Button>} />
-      <DemoNote>Statistik gabungan di bawah adalah data contoh; jumlah deteksi bukan ukuran akurasi model.</DemoNote>
+      <PageHeader title="Reports" />
       {notice ? <p className="inline-feedback" role="status">{notice}</p> : null}
-      <div className="reports-filter-row"><span className="text-sm font-semibold">Periode laporan</span><Select value={period} onValueChange={setPeriod}><SelectTrigger className="w-[175px]" aria-label="Pilih periode laporan"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="hari-ini">Hari ini</SelectItem><SelectItem value="7-hari">7 hari terakhir</SelectItem><SelectItem value="30-hari">30 hari terakhir</SelectItem></SelectContent></Select><span className="text-xs text-muted-foreground">02 Des 2026 · WIB</span></div>
-      <section className="metric-grid" aria-label="Metrik laporan"><MetricCard label="Kejadian live" value={String(events.length + 17)} change="↑ 12% dari periode sebelumnya" icon={ShieldAlert} tone="warning" /><MetricCard label="Kamera tersedia" value={`${cameras.filter((camera) => camera.status === "online").length} / ${cameras.length}`} change="93,8% ketersediaan contoh" icon={FileSpreadsheet} tone="online" /><MetricCard label="Job selesai" value={String(jobs.filter((job) => job.status === "Selesai").length + 10)} change="Video offline · data contoh" icon={Download} tone="primary" /><MetricCard label="Review selesai" value="86%" change="↑ 8% dalam 7 hari" icon={ArrowUp} tone="critical" /></section>
-      <div className="reports-layout"><Card className="report-chart-panel"><CardContent className="p-5 sm:p-6"><div className="flex items-start justify-between gap-3"><div><p className="page-eyebrow">KEJADIAN PER JAM</p><h2 className="section-title">Distribusi aktivitas</h2></div><span className="chart-summary"><span className="chart-summary__dot" />Kejadian terdeteksi</span></div><div className="report-bars" role="img" aria-label="Grafik contoh distribusi kejadian per jam">{reportBars.map((value, index) => <div className="report-bar-column" key={`${value}-${index}`}><div className="report-bar-track"><span className="report-bar-fill" style={{ height: `${value}%` }} /></div><span>{String(index * 2).padStart(2, "0")}</span></div>)}</div><div className="report-chart-legend"><span>00.00</span><span>06.00</span><span>12.00</span><span>18.00</span><span>24.00</span></div></CardContent></Card>
-        <section className="report-priority-panel"><SectionHeading title="Butuh perhatian" note="Indikator sistem dan tinjauan" /><div className="report-priority-list"><div><StatusPill tone="critical">1 kamera offline</StatusPill><span>CAM-05 · Akses Parkir Timur</span><ArrowUp aria-hidden="true" /></div><div><StatusPill tone="warning">4 kejadian baru</StatusPill><span>Perlu validasi operator</span><ArrowDown aria-hidden="true" /></div><div><StatusPill tone="warning">68% kapasitas</StatusPill><span>Penyimpanan rekaman</span><ArrowUp aria-hidden="true" /></div></div><Button variant="outline" onClick={() => setNotice("Laporan ketersediaan per kamera akan muncul di versi terhubung.")}>Lihat detail kesehatan</Button></section></div>
-      <section className="dashboard-section"><SectionHeading title="Ringkasan per area" note="Aktivitas pada periode yang dipilih" action={<Button variant="ghost" size="sm" onClick={downloadReport}><FileSpreadsheet aria-hidden="true" />Ekspor tabel</Button>} /><div className="report-area-list"><div className="report-area-row report-area-row--heading"><span>Area</span><span>Kamera aktif</span><span>Kejadian</span><span>Review selesai</span><span>Tren</span></div>{[{ area: "Gudang Utama", active: "6 / 6", count: 12, trend: "+8%" }, { area: "Produksi", active: "5 / 5", count: 8, trend: "+3%" }, { area: "Loading Bay", active: "3 / 3", count: 3, trend: "−2%" }, { area: "Ruang Utilitas", active: "1 / 2", count: 1, trend: "−12%" }].map((row) => <div className="report-area-row" key={row.area}><span className="report-area-row__name">{row.area}</span><span>{row.active}</span><span>{row.count}</span><span><span className="report-review-progress"><span style={{ width: row.area === "Produksi" ? "76%" : row.area === "Ruang Utilitas" ? "92%" : "88%" }} /></span>{row.area === "Ruang Utilitas" ? "92%" : row.area === "Produksi" ? "76%" : "88%"}</span><span className={row.trend.startsWith("+") ? "text-status-warning" : "text-status-online"}>{row.trend}</span></div>)}</div></section>
+
+      <TableCard
+          page={pagination.page}
+          totalPages={pagination.totalPages}
+          totalItems={pagination.totalItems}
+          rowsPerPage={pagination.rowsPerPage}
+          onPageChange={pagination.setPage}
+          onRowsPerPageChange={pagination.setRowsPerPage}
+          toolbar={
+            <>
+              <SearchInput
+                containerClassName="flex-1 min-w-[200px]"
+                placeholder="Search"
+                aria-label="Search event reports"
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  pagination.setPage(1);
+                }}
+                onClear={() => setSearch("")}
+              />
+              <Select
+                value={areaFilter}
+                onValueChange={(value) => {
+                  setAreaFilter(value);
+                  pagination.setPage(1);
+                }}
+              >
+                <SelectTrigger aria-label="Filter report area" className="w-[165px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="All areas">All areas</SelectItem>
+                  {areas.map((area) => (
+                    <SelectItem key={area.id} value={area.name}>
+                      {area.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Select
+                value={severityFilter}
+                onValueChange={(value) => {
+                  setSeverityFilter(value);
+                  pagination.setPage(1);
+                }}
+              >
+                <SelectTrigger aria-label="Filter report priority" className="w-[155px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All priorities</SelectItem>
+                  <SelectItem value="Critical">Critical</SelectItem>
+                  <SelectItem value="High">High</SelectItem>
+                  <SelectItem value="Medium">Medium</SelectItem>
+                  <SelectItem value="Low">Low</SelectItem>
+                </SelectContent>
+              </Select>
+              <Select
+                value={statusFilter}
+                onValueChange={(value) => {
+                  setStatusFilter(value);
+                  pagination.setPage(1);
+                }}
+              >
+                <SelectTrigger aria-label="Filter report review status" className="w-[175px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All statuses</SelectItem>
+                  {reviewOptions.map((option) => (
+                    <SelectItem key={option} value={option}>
+                      {option}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <DateRangePicker
+                value={dateRange}
+                onChange={(range) => {
+                  setDateRange(range);
+                  pagination.setPage(1);
+                }}
+              />
+              <Button
+                variant="newPrimary"
+                onClick={handleDownload}
+                disabled={!hasDateRange || filteredEvents.length === 0}
+                title={
+                  !hasDateRange
+                    ? "Select a date range first to enable Download Excel"
+                    : "Download Excel"
+                }
+              >
+                <Download aria-hidden="true" />
+                Download Excel
+              </Button>
+            </>
+          }
+        >
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead {...reportSort.headProps("time")}>DATE</TableHead>
+                <TableHead {...reportSort.headProps("event")}>EVENT</TableHead>
+                <TableHead {...reportSort.headProps("camera")}>CAMERA</TableHead>
+                <TableHead {...reportSort.headProps("area")}>AREA</TableHead>
+                <TableHead {...reportSort.headProps("model")}>AI MODEL</TableHead>
+                <TableHead {...reportSort.headProps("confidence")}>CONFIDENCE</TableHead>
+                <TableHead {...reportSort.headProps("severity")}>PRIORITY</TableHead>
+                <TableHead {...reportSort.headProps("reviewStatus")}>REVIEW STATUS</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {pagination.pagedItems.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={8} className="py-10 text-center text-muted-foreground">
+                    No recorded events match the filter.
+                  </TableCell>
+                </TableRow>
+              ) : (
+                pagination.pagedItems.map((event) => (
+                  <TableRow key={event.id}>
+                    <TableCell>
+                      <span className="table-primary tabular-nums">{formatEventDateTime(event)}</span>
+                    </TableCell>
+                    <TableCell>
+                      <span className="table-primary">{event.event}</span>
+                    </TableCell>
+                    <TableCell>
+                      <span className="table-primary">{event.cameraId} · {event.camera}</span>
+                    </TableCell>
+                    <TableCell>{event.area}</TableCell>
+                    <TableCell>{event.model}</TableCell>
+                    <TableCell className="tabular-nums font-medium">{event.confidence}%</TableCell>
+                    <TableCell>
+                      <StatusPill
+                        tone={
+                          event.severity === "Critical" || event.severity === "High"
+                            ? "critical"
+                            : event.severity === "Medium"
+                              ? "warning"
+                              : "neutral"
+                        }
+                      >
+                        {event.severity}
+                      </StatusPill>
+                    </TableCell>
+                    <TableCell>
+                      <ReviewBadge status={event.reviewStatus} />
+                    </TableCell>
+                  </TableRow>
+                ))
+              )}
+            </TableBody>
+          </Table>
+      </TableCard>
     </AppShell>
   );
 }
